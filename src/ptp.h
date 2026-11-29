@@ -1229,6 +1229,7 @@ typedef struct _PTPIPHeader PTPIPHeader;
 #define PTP_RC_Sony_CameraStatusError		0xA106
 
 /* libptp2 extended ERROR codes */
+#define PTP_ERROR_MALFORMED_DATASET	0x02F8
 #define PTP_ERROR_NODEVICE		0x02F9
 #define PTP_ERROR_TIMEOUT		0x02FA
 #define PTP_ERROR_CANCEL		0x02FB

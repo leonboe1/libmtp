@@ -2161,7 +2161,8 @@ ptp_getobjecthandles (PTPParams* params, uint32_t storage,
 		if (!ptp_unpack_uint32_t_array(params, data, &offset, size,
 		                               &objecthandles->val, &objecthandles->len) || offset != size) {
 			free_array(objecthandles);
-			ret = PTP_ERROR_IO;
+			/* The transaction completed, so the session is still synchronized. */
+			ret = PTP_ERROR_MALFORMED_DATASET;
 		}
 	} else {
 		if (	(storage == 0xffffffff) &&
@@ -6005,6 +6006,7 @@ static struct {
 	{PTP_RC_MTP_Invalid_WFC_Syntax,			0,	N_("Invalid WFC Syntax")},
 	{PTP_RC_MTP_WFC_Version_Not_Supported,		0,	N_("WFC Version Not Supported")},
 
+	{PTP_ERROR_MALFORMED_DATASET,	0, N_("Malformed PTP dataset")},
 	{PTP_ERROR_NODEVICE,		0, N_("PTP No Device")},
 	{PTP_ERROR_TIMEOUT,		0, N_("PTP Timeout")},
 	{PTP_ERROR_CANCEL,		0, N_("PTP Cancel Request")},

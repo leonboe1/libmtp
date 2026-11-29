@@ -9,6 +9,7 @@
 struct fixture {
     unsigned char *data;
     unsigned int size;
+    uint16_t transfer_result;
 };
 
 static uint16_t send_request(PTPParams *params, PTPContainer *command, int phase)
@@ -20,6 +21,8 @@ static uint16_t send_request(PTPParams *params, PTPContainer *command, int phase
 static uint16_t get_data(PTPParams *params, PTPContainer *command, PTPDataHandler *destination)
 {
     struct fixture *reply = params->data;
+    if (reply->transfer_result != PTP_RC_OK)
+        return reply->transfer_result;
     if (!reply->size)
         return PTP_RC_OK;
     return destination->putfunc(params, destination->priv, reply->size, reply->data);
@@ -31,9 +34,9 @@ static uint16_t get_response(PTPParams *params, PTPContainer *response)
     return PTP_RC_OK;
 }
 
-static void check_listing(unsigned char *data, unsigned int size, int expected_count)
+static void check_listing(unsigned char *data, unsigned int size, int expected_count, uint16_t transfer_result)
 {
-    struct fixture reply = {data, size};
+    struct fixture reply = {data, size, transfer_result};
     PTPParams params = {
         .byteorder = PTP_DL_LE, .data = &reply,
         .sendreq_func = send_request, .getdata_func = get_data, .getresp_func = get_response
@@ -48,6 +51,16 @@ static void check_listing(unsigned char *data, unsigned int size, int expected_c
         assert(children && children[0] == 11 && children[1] == 23);
     } else {
         assert(!children);
+    }
+    if (expected_count < 0) {
+        uint16_t expected_error = transfer_result == PTP_RC_OK ? PTP_ERROR_MALFORMED_DATASET : transfer_result;
+        char prefix[32];
+        snprintf(prefix, sizeof(prefix), "PTP Layer error %04x:", expected_error);
+        LIBMTP_error_t *entry = LIBMTP_Get_Errorstack(&device);
+        while (entry && (entry->errornumber != LIBMTP_ERROR_PTP_LAYER ||
+                         strncmp(entry->error_text, prefix, strlen(prefix)) != 0))
+            entry = entry->next;
+        assert(entry && "a malformed listing must be distinguishable from a failed USB read");
     }
     free(children);
     LIBMTP_Clear_Errorstack(&device);
@@ -158,13 +171,14 @@ int main(void)
 {
     unsigned char empty[] = {0, 0, 0, 0};
     unsigned char two[] = {2, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0};
-    check_listing(empty, sizeof(empty), 0);
-    check_listing(two, sizeof(two), 2);
-    check_listing(two, sizeof(two) - 1, -1); /* Incomplete final handle. */
-    check_listing(empty, sizeof(empty) - 1, -1); /* Incomplete count. */
-    check_listing(NULL, 0, -1);
+    check_listing(empty, sizeof(empty), 0, PTP_RC_OK);
+    check_listing(two, sizeof(two), 2, PTP_RC_OK);
+    check_listing(two, sizeof(two) - 1, -1, PTP_RC_OK); /* Incomplete final handle. */
+    check_listing(empty, sizeof(empty) - 1, -1, PTP_RC_OK); /* Incomplete count. */
+    check_listing(NULL, 0, -1, PTP_RC_OK);
+    check_listing(NULL, 0, -1, PTP_ERROR_IO); /* The USB read itself failed. */
     two[0] = 0;
-    check_listing(two, sizeof(two), -1); /* Handles after a declared empty list. */
+    check_listing(two, sizeof(two), -1, PTP_RC_OK); /* Handles after a declared empty list. */
     for (int needs_properties = 0; needs_properties <= 1; needs_properties++) {
         check_metadata_error(PTP_RC_InvalidObjectHandle, needs_properties);
         check_metadata_error(PTP_RC_AccessDenied, needs_properties);
