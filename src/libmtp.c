@@ -4545,6 +4545,23 @@ LIBMTP_file_t *LIBMTP_Get_Filemetadata_With_Response(LIBMTP_mtpdevice_t *device,
   return obj2file(device, ob);
 }
 
+static void invalidate_object_metadata(PTPParams *params, uint32_t handle)
+{
+  PTPObject *cached;
+  if (params->objects.len && ptp_find_object_in_cache(params, handle, &cached) == PTP_RC_OK) {
+    ptp_free_object(cached);
+    *cached = (PTPObject) {.oid = handle, .oi.Handle = handle};
+  }
+}
+
+/** Reads fresh object metadata to verify a recovered handle's current storage and parent. */
+LIBMTP_file_t *LIBMTP_Get_Fresh_Filemetadata_With_Response(LIBMTP_mtpdevice_t *device,
+                            uint32_t const fileid, uint16_t *response)
+{
+  invalidate_object_metadata((PTPParams *) device->params, fileid);
+  return LIBMTP_Get_Filemetadata_With_Response(device, fileid, response);
+}
+
 /**
 * THIS FUNCTION IS DEPRECATED. PLEASE UPDATE YOUR CODE IN ORDER
  * NOT TO USE IT.
@@ -4762,14 +4779,8 @@ static int get_children(LIBMTP_mtpdevice_t *device, uint32_t storage, uint32_t p
     return 0;
   if (incomplete && *incomplete && params->objects.len) {
     /* Revalidate recovered handles against fresh metadata, including their parent and storage. */
-    for (uint32_t i = 0; i < currentHandles.len; ++i) {
-      uint32_t handle = currentHandles.val[i];
-      PTPObject *cached;
-      if (ptp_find_object_in_cache(params, handle, &cached) == PTP_RC_OK) {
-        ptp_free_object(cached);
-        *cached = (PTPObject) {.oid = handle, .oi.Handle = handle};
-      }
-    }
+    for (uint32_t i = 0; i < currentHandles.len; ++i)
+      invalidate_object_metadata(params, currentHandles.val[i]);
   }
   *out = currentHandles.val;
   return currentHandles.len;

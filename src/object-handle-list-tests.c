@@ -209,7 +209,7 @@ static void check_object_info(struct metadata_reply *reply, uint32_t device_flag
 }
 
 /* A recovered handle must be checked against its current parent, even if it was cached. */
-static void check_browsing_cache(int truncated)
+static void check_browsing_cache(int truncated, int refresh_metadata)
 {
     unsigned char handles[] = {2, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0};
     struct fixture listing = {handles, sizeof(handles) - truncated, PTP_RC_OK, 0};
@@ -243,8 +243,13 @@ static void check_browsing_cache(int truncated)
     params.data = &reply;
     params.sendreq_func = request_file_metadata;
     params.getdata_func = read_file_metadata;
-    LIBMTP_file_t *file = LIBMTP_Get_Filemetadata(&device, 11);
-    assert(file && file->parent_id == (truncated ? 9 : 7));
+    uint16_t response = 0;
+    LIBMTP_file_t *file = refresh_metadata
+        ? LIBMTP_Get_Fresh_Filemetadata_With_Response(&device, 11, &response)
+        : LIBMTP_Get_Filemetadata(&device, 11);
+    assert(file && file->parent_id == (truncated || refresh_metadata ? 9 : 7));
+    if (refresh_metadata)
+        assert(response == PTP_RC_OK);
     LIBMTP_destroy_file_t(file);
     free(params.objects.val[0].oi.Filename);
     free(params.objects.val[0].oi.Keywords);
@@ -259,8 +264,9 @@ int main(void)
     check_browsing(empty, sizeof(empty), 0, 0, PTP_RC_OK);
     check_browsing(two, sizeof(two), 2, 0, PTP_RC_OK);
     check_browsing(two, sizeof(two) - 1, 1, 1, PTP_RC_OK);
-    check_browsing_cache(0);
-    check_browsing_cache(1);
+    check_browsing_cache(0, 0);
+    check_browsing_cache(1, 0);
+    check_browsing_cache(0, 1);
     check_browsing(two, 7, -1, 0, PTP_RC_OK); /* No complete handle. */
     check_browsing(empty, 3, -1, 0, PTP_RC_OK); /* No complete count. */
     check_browsing(padded, sizeof(padded), 2, 1, PTP_RC_OK);
