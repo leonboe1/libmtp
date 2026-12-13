@@ -10,6 +10,7 @@ struct fixture {
     unsigned char *data;
     unsigned int size;
     uint16_t transfer_result;
+    uint16_t response_code;
 };
 
 static uint16_t send_request(PTPParams *params, PTPContainer *command, int phase)
@@ -34,9 +35,16 @@ static uint16_t get_response(PTPParams *params, PTPContainer *response)
     return PTP_RC_OK;
 }
 
+static uint16_t get_handles_response(PTPParams *params, PTPContainer *response)
+{
+    const struct fixture *reply = params->data;
+    response->Code = reply->response_code ? reply->response_code : PTP_RC_OK;
+    return PTP_RC_OK;
+}
+
 static void check_listing(unsigned char *data, unsigned int size, int expected_count, uint16_t transfer_result)
 {
-    struct fixture reply = {data, size, transfer_result};
+    struct fixture reply = {data, size, transfer_result, 0};
     PTPParams params = {
         .byteorder = PTP_DL_LE, .data = &reply,
         .sendreq_func = send_request, .getdata_func = get_data, .getresp_func = get_response
@@ -64,6 +72,39 @@ static void check_listing(unsigned char *data, unsigned int size, int expected_c
     }
     free(children);
     LIBMTP_Clear_Errorstack(&device);
+}
+
+static void check_browsing_response(unsigned char *data, unsigned int size, int expected_count,
+                                    int expected_incomplete, uint16_t transfer_result, uint16_t response_code)
+{
+    struct fixture reply = {data, size, transfer_result, response_code};
+    PTPParams params = {
+        .byteorder = PTP_DL_LE, .data = &reply,
+        .sendreq_func = send_request, .getdata_func = get_data, .getresp_func = get_handles_response
+    };
+    LIBMTP_mtpdevice_t device = {.params = &params};
+    uint32_t *children = NULL;
+    int incomplete = -1;
+    int count = LIBMTP_Get_Children_For_Browsing(&device, 1, 7, &children, &incomplete);
+
+    assert(count == expected_count);
+    assert(incomplete == expected_incomplete);
+    assert((LIBMTP_Get_Errorstack(&device) != NULL) == (expected_count < 0));
+    if (expected_count > 0) {
+        assert(children && children[0] == 11);
+        if (expected_count > 1)
+            assert(children[1] == 23);
+    } else {
+        assert(!children);
+    }
+    free(children);
+    LIBMTP_Clear_Errorstack(&device);
+}
+
+static void check_browsing(unsigned char *data, unsigned int size, int expected_count,
+                           int expected_incomplete, uint16_t transfer_result)
+{
+    check_browsing_response(data, size, expected_count, expected_incomplete, transfer_result, PTP_RC_OK);
 }
 
 /* A child can disappear after GetObjectHandles succeeds. Other metadata
@@ -167,10 +208,73 @@ static void check_object_info(struct metadata_reply *reply, uint32_t device_flag
     free(params.objects.val);
 }
 
+/* A recovered handle must be checked against its current parent, even if it was cached. */
+static void check_browsing_cache(int truncated)
+{
+    unsigned char handles[] = {2, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0};
+    struct fixture listing = {handles, sizeof(handles) - truncated, PTP_RC_OK, 0};
+    PTPParams params = {.data = &listing, .byteorder = PTP_DL_LE, .sendreq_func = send_request,
+                        .getdata_func = get_data, .getresp_func = get_response};
+    PTP_USB usb = {0};
+    LIBMTP_mtpdevice_t device = {.params = &params, .usbinfo = &usb};
+    PTPObject *cached = calloc(1, sizeof(*cached));
+    assert(cached);
+    params.objects.val = cached;
+    params.objects.len = 1;
+    cached->oid = cached->oi.Handle = 11;
+    cached->oi.StorageID = 1;
+    cached->oi.ParentObject = 7;
+    cached->oi.ObjectFormat = PTP_OFC_Undefined;
+    cached->oi.Filename = strdup("cached");
+    cached->flags = PTPOBJECT_OBJECTINFO_LOADED | PTPOBJECT_PARENTOBJECT_LOADED |
+                    PTPOBJECT_STORAGEID_LOADED | PTPOBJECT_MTPPROPLIST_LOADED;
+#if defined(HAVE_ICONV) && defined(HAVE_LANGINFO_H)
+    params.cd_ucs2_to_locale = (iconv_t)-1;
+#endif
+
+    uint32_t *children = NULL;
+    int incomplete;
+    assert(LIBMTP_Get_Children_For_Browsing(&device, 1, 7, &children, &incomplete) == 2 - truncated);
+    assert(incomplete == truncated && children[0] == 11);
+    free(children);
+
+    struct metadata_reply reply = {.info = {[0] = 1, [38] = 9, [52] = 2, [53] = 'x'}};
+    htod16a(reply.info + 4, PTP_OFC_Undefined);
+    params.data = &reply;
+    params.sendreq_func = request_file_metadata;
+    params.getdata_func = read_file_metadata;
+    LIBMTP_file_t *file = LIBMTP_Get_Filemetadata(&device, 11);
+    assert(file && file->parent_id == (truncated ? 9 : 7));
+    LIBMTP_destroy_file_t(file);
+    ptp_free_object(&params.objects.val[0]);
+    free(params.objects.val);
+}
+
 int main(void)
 {
     unsigned char empty[] = {0, 0, 0, 0};
     unsigned char two[] = {2, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0};
+    unsigned char padded[] = {2, 0, 0, 0, 11, 0, 0, 0, 23, 0, 0, 0, 0};
+    check_browsing(empty, sizeof(empty), 0, 0, PTP_RC_OK);
+    check_browsing(two, sizeof(two), 2, 0, PTP_RC_OK);
+    check_browsing(two, sizeof(two) - 1, 1, 1, PTP_RC_OK);
+    check_browsing_cache(0);
+    check_browsing_cache(1);
+    check_browsing(two, 7, -1, 0, PTP_RC_OK); /* No complete handle. */
+    check_browsing(empty, 3, -1, 0, PTP_RC_OK); /* No complete count. */
+    check_browsing(padded, sizeof(padded), 2, 1, PTP_RC_OK);
+    check_listing(padded, sizeof(padded), -1, PTP_RC_OK);
+    check_browsing(two, sizeof(two) - 1, -1, 0, PTP_ERROR_IO);
+    check_browsing(two, sizeof(two), -1, 0, PTP_RC_AccessDenied);
+    check_browsing_response(two, sizeof(two) - 1, -1, 0, PTP_RC_OK, PTP_RC_AccessDenied);
+    two[0] = 1;
+    check_browsing(two, sizeof(two), 1, 1, PTP_RC_OK); /* Ignore handles beyond the declared count. */
+    for (unsigned int i = 0; i < 4; i++)
+        two[i] = 0xff;
+    check_browsing(two, sizeof(two), 2, 1, PTP_RC_OK); /* Bound allocation by the received bytes. */
+    check_listing(two, sizeof(two), -1, PTP_RC_OK);
+    two[0] = 2;
+    two[1] = two[2] = two[3] = 0;
     check_listing(empty, sizeof(empty), 0, PTP_RC_OK);
     check_listing(two, sizeof(two), 2, PTP_RC_OK);
     check_listing(two, sizeof(two) - 1, -1, PTP_RC_OK); /* Incomplete final handle. */
@@ -179,6 +283,7 @@ int main(void)
     check_listing(NULL, 0, -1, PTP_ERROR_IO); /* The USB read itself failed. */
     two[0] = 0;
     check_listing(two, sizeof(two), -1, PTP_RC_OK); /* Handles after a declared empty list. */
+    check_browsing(two, sizeof(two), -1, 0, PTP_RC_OK);
     for (int needs_properties = 0; needs_properties <= 1; needs_properties++) {
         check_metadata_error(PTP_RC_InvalidObjectHandle, needs_properties);
         check_metadata_error(PTP_RC_AccessDenied, needs_properties);

@@ -932,6 +932,8 @@ int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *,
                         uint32_t const,
                         uint32_t const,
                         uint32_t **);
+int LIBMTP_Get_Children_For_Browsing(LIBMTP_mtpdevice_t *, uint32_t const, uint32_t const,
+                                    uint32_t **, int *incomplete);
 LIBMTP_file_t *LIBMTP_Get_Filemetadata(LIBMTP_mtpdevice_t *, uint32_t const);
 LIBMTP_file_t *LIBMTP_Get_Filemetadata_With_Response(LIBMTP_mtpdevice_t *, uint32_t const, uint16_t *);
 int LIBMTP_Get_File_To_File(LIBMTP_mtpdevice_t*, uint32_t, char const * const,

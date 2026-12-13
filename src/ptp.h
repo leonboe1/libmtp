@@ -4163,6 +4163,9 @@ uint16_t ptp_getobjecthandles 	(PTPParams* params, uint32_t storage,
 				uint32_t objectformatcode,
 				uint32_t associationOH,
 				PTPObjectHandles* objecthandles);
+uint16_t ptp_getobjecthandles_with_completeness(PTPParams *params, uint32_t storage,
+                                              uint32_t objectformatcode, uint32_t associationOH,
+                                              PTPObjectHandles *objecthandles, int *incomplete);
 
 
 uint16_t ptp_getnumobjects 	(PTPParams* params, uint32_t storage,

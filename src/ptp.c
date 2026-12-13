@@ -2141,9 +2141,9 @@ ptp_getstorageinfo (PTPParams* params, uint32_t storageid,
  * Return values: Some PTP_RC_* code.
  **/
 uint16_t
-ptp_getobjecthandles (PTPParams* params, uint32_t storage,
-			uint32_t objectformatcode, uint32_t associationOH,
-			PTPObjectHandles* objecthandles)
+ptp_getobjecthandles_with_completeness (PTPParams *params, uint32_t storage,
+                                      uint32_t objectformatcode, uint32_t associationOH,
+                                      PTPObjectHandles *objecthandles, int *incomplete)
 {
 	PTPContainer	ptp;
 	uint16_t	ret;
@@ -2152,6 +2152,8 @@ ptp_getobjecthandles (PTPParams* params, uint32_t storage,
 
 	objecthandles->val = NULL;
 	objecthandles->len = 0;
+	if (incomplete)
+		*incomplete = 0;
 
 	PTP_CNT_INIT(ptp, PTP_OC_GetObjectHandles, storage, objectformatcode, associationOH);
 	ret=ptp_transaction(params, &ptp, PTP_DP_GETDATA, 0, &data, &size);
@@ -2160,12 +2162,32 @@ ptp_getobjecthandles (PTPParams* params, uint32_t storage,
 		/* A successful GetObjectHandles dataset contains exactly one counted array. */
 		if (!ptp_unpack_uint32_t_array(params, data, &offset, size,
 		                               &objecthandles->val, &objecthandles->len) || offset != size) {
-			free_array(objecthandles);
 			/* The transaction completed, so the session is still synchronized. */
 			ret = PTP_ERROR_MALFORMED_DATASET;
+			if (incomplete && data && size >= sizeof(uint32_t)) {
+				offset = 0;
+				uint32_t declared = dtoh32o(data, offset);
+				uint32_t available = (size - offset) / sizeof(uint32_t);
+				/* The normal decoder already read the declared handles if the array has trailing bytes. */
+				if (declared > available && available) {
+					objecthandles->val = calloc(available, sizeof(uint32_t));
+					if (objecthandles->val) {
+						for (uint32_t i = 0; i < available; ++i)
+							objecthandles->val[i] = dtoh32o(data, offset);
+						objecthandles->len = available;
+					}
+				}
+				if (objecthandles->len) {
+					*incomplete = 1;
+					ret = PTP_RC_OK;
+				}
+			}
+			if (ret != PTP_RC_OK)
+				free_array(objecthandles);
 		}
 	} else {
-		if (	(storage == 0xffffffff) &&
+		if (	!incomplete &&
+			(storage == 0xffffffff) &&
 			(objectformatcode == 0) &&
 			(associationOH == 0)
 		) {
@@ -2177,6 +2199,15 @@ ptp_getobjecthandles (PTPParams* params, uint32_t storage,
 	}
 	free(data);
 	return ret;
+}
+
+uint16_t
+ptp_getobjecthandles (PTPParams *params, uint32_t storage,
+                     uint32_t objectformatcode, uint32_t associationOH,
+                     PTPObjectHandles *objecthandles)
+{
+	return ptp_getobjecthandles_with_completeness(params, storage, objectformatcode,
+	                                              associationOH, objecthandles, NULL);
 }
 
 uint16_t

@@ -4729,28 +4729,8 @@ LIBMTP_file_t * LIBMTP_Get_Files_And_Folders(LIBMTP_mtpdevice_t *device,
   return retfiles;
 }
 
-/**
- * This function retrieves the list of ids of files and folders in a certain
- * folder with id parent on a certain storage on a certain device.
- * The device used with this operations must have been opened with
- * LIBMTP_Open_Raw_Device_Uncached() or it will fail.
- *
- * NOTE: the request will always perform I/O with the device.
- * @param device a pointer to the MTP device to report info from.
- * @param storage a storage on the device to report info from. If
- *        0 is passed in, the files for the given parent will be
- *        searched across all available storages.
- * @param parent the parent folder id.
- * @param out the pointer where the array of ids is returned. It is
- *        set only when the returned value > 0. The caller takes the
- *        ownership of the array and has to free() it.
- * @return the length of the returned array or -1 in case of failure.
- */
-
-int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *device,
-                        uint32_t const storage,
-                        uint32_t const parent,
-                        uint32_t **out)
+static int get_children(LIBMTP_mtpdevice_t *device, uint32_t storage, uint32_t parent,
+                        uint32_t **out, int *incomplete)
 {
   PTPParams *params = (PTPParams *) device->params;
   PTPObjectHandles currentHandles;
@@ -4769,11 +4749,8 @@ int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *device,
   else
     storageid = storage;
 
-  ret = ptp_getobjecthandles(params,
-                             storageid,
-                             PTP_GOH_ALL_FORMATS,
-                             parent,
-                             &currentHandles);
+  ret = ptp_getobjecthandles_with_completeness(params, storageid, PTP_GOH_ALL_FORMATS, parent,
+                                              &currentHandles, incomplete);
 
   if (ret != PTP_RC_OK) {
     add_ptp_error_to_errorstack(device, ret,
@@ -4783,8 +4760,61 @@ int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *device,
 
   if (currentHandles.val == NULL || currentHandles.len == 0)
     return 0;
+  if (incomplete && *incomplete && params->objects.len) {
+    /* Revalidate recovered handles against fresh metadata, including their parent and storage. */
+    for (uint32_t i = 0; i < currentHandles.len; ++i) {
+      uint32_t handle = currentHandles.val[i];
+      PTPObject *cached;
+      if (ptp_find_object_in_cache(params, handle, &cached) == PTP_RC_OK) {
+        ptp_free_object(cached);
+        *cached = (PTPObject) {.oid = handle, .oi.Handle = handle};
+      }
+    }
+  }
   *out = currentHandles.val;
   return currentHandles.len;
+}
+
+/**
+ * This function retrieves the list of ids of files and folders in a certain
+ * folder with id parent on a certain storage on a certain device.
+ * The device used with this operations must have been opened with
+ * LIBMTP_Open_Raw_Device_Uncached() or it will fail.
+ *
+ * NOTE: the request will always perform I/O with the device.
+ * @param device a pointer to the MTP device to report info from.
+ * @param storage a storage on the device to report info from. If
+ *        0 is passed in, the files for the given parent will be
+ *        searched across all available storages.
+ * @param parent the parent folder id.
+ * @param out the pointer where the array of ids is returned. It is
+ *        set only when the returned value > 0. The caller takes the
+ *        ownership of the array and has to free() it.
+ * @return the length of the returned array or -1 in case of failure.
+ */
+
+int LIBMTP_Get_Children(LIBMTP_mtpdevice_t *device, uint32_t const storage, uint32_t const parent,
+                        uint32_t **out)
+{
+  return get_children(device, storage, parent, out, NULL);
+}
+
+/**
+ * Lists handles for display, recovering a bounded prefix from a malformed dataset
+ * only after a successful transaction. The caller must provide incomplete and
+ * check it: 1 means the result is partial and may omit children. A return value
+ * of 0 with incomplete set to 0 represents a complete empty listing. Unreadable
+ * datasets without recoverable handles and transport errors return -1.
+ * Metadata cached for recovered handles is invalidated before returning them.
+ * The caller owns a returned non-empty handle buffer, as in LIBMTP_Get_Children().
+ */
+int LIBMTP_Get_Children_For_Browsing(LIBMTP_mtpdevice_t *device, uint32_t const storage,
+                                    uint32_t const parent, uint32_t **out, int *incomplete)
+{
+  if (!incomplete)
+    return -1;
+  *incomplete = 0;
+  return get_children(device, storage, parent, out, incomplete);
 }
 
 /**
