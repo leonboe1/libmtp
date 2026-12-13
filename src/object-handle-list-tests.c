@@ -246,7 +246,8 @@ static void check_browsing_cache(int truncated)
     LIBMTP_file_t *file = LIBMTP_Get_Filemetadata(&device, 11);
     assert(file && file->parent_id == (truncated ? 9 : 7));
     LIBMTP_destroy_file_t(file);
-    ptp_free_object(&params.objects.val[0]);
+    free(params.objects.val[0].oi.Filename);
+    free(params.objects.val[0].oi.Keywords);
     free(params.objects.val);
 }
 
